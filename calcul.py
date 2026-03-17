@@ -1,5 +1,7 @@
 import pandas as pd
 import streamlit as st
+from fpdf import FPDF
+import os
 
 # ==========================================
 # 🔑 BASE DE DONNÉES UTILISATEURS
@@ -10,7 +12,7 @@ UTILISATEURS = {
 }
 
 # ==========================================
-# 🛠️ STATION DE NETTOYAGE & FORMATAGE
+# 🛠️ FONCTIONS OUTILS (NETTOYAGE, FORMATAGE, PDF)
 # ==========================================
 def nettoyer_donnees(df):
     df = df.dropna(how='all')
@@ -27,13 +29,40 @@ def formater_euro(montant):
 def formater_pourcentage(valeur):
     return f"{valeur:.1f} %"
 
+# --- LA NOUVELLE USINE À PDF ---
+def generer_pdf(nom_cabinet, ca_total, val_com, val_hono, val_totale):
+    # On crée le document
+    pdf = FPDF()
+    pdf.add_page()
+    
+    # Titre
+    pdf.set_font("Arial", 'B', 16)
+    pdf.cell(0, 10, f"Rapport Confidentiel M&A - {nom_cabinet}", ln=True, align='C')
+    pdf.ln(10) # Saut de ligne
+    
+    # Corps du texte (On utilise le mot 'Euros' pour éviter les bugs de symboles sur certains serveurs)
+    pdf.set_font("Arial", size=12)
+    pdf.cell(0, 10, f"Chiffre d'Affaires Global Consolide : {ca_total:,.0f} Euros", ln=True)
+    pdf.cell(0, 10, f"Valorisation du pole Commissions : {val_com:,.0f} Euros", ln=True)
+    pdf.cell(0, 10, f"Valorisation du pole Honoraires : {val_hono:,.0f} Euros", ln=True)
+    
+    pdf.ln(10)
+    # Résultat final en gras
+    pdf.set_font("Arial", 'B', 14)
+    pdf.cell(0, 10, f"VALORISATION TOTALE ESTIMEE : {val_totale:,.0f} Euros", ln=True)
+    
+    # On sauvegarde temporairement le fichier
+    nom_fichier = "Rapport_Valorisation.pdf"
+    pdf.output(nom_fichier)
+    return nom_fichier
+
 # ==========================================
 # 🧠 MÉMOIRE DE SESSION
 # ==========================================
 if 'user_info' not in st.session_state:
     st.session_state['user_info'] = None
 
-st.set_page_config(page_title="ValoriCGP Pro - Analytics", layout="wide")
+st.set_page_config(page_title="ValoriCGP Pro - Premium", layout="wide")
 
 # ==========================================
 # 🔒 PORTAIL DE CONNEXION
@@ -45,7 +74,6 @@ if st.session_state['user_info'] is None:
         st.subheader("Accès Sécurisé")
         user_input = st.text_input("Identifiant")
         pw_input = st.text_input("Mot de passe", type="password")
-        
         if st.button("Se connecter", type="primary"):
             if user_input in UTILISATEURS and UTILISATEURS[user_input]["mdp"] == pw_input:
                 st.session_state['user_info'] = UTILISATEURS[user_input]
@@ -74,20 +102,18 @@ else:
 
     st.title(f"Tableau de bord : {info['cabinet']}")
     
-    # --- NOUVEAUTÉ : ON AJOUTE UN ONGLET D'ANALYSE ---
     onglet_global, onglet_com, onglet_hono, onglet_analyse = st.tabs([
         "🌍 Consolidé", "📈 Commissions", "💼 Honoraires", "🧠 Analyse Stratégique"
     ])
     
     total_frais = 0
     total_hono = 0
-    df_com_propre = None # Pour garder les données pour l'analyse
+    df_com_propre = None
 
     with onglet_com:
         if fichier_com:
             df = pd.read_excel(fichier_com)
             df = nettoyer_donnees(df)
-            
             if choix_assureur == "Format Generali":
                 df = df.rename(columns={"Commissions_Nettes": "Frais_Gestion", "Valorisation": "Encours", "Produit_Generali": "Type_Contrat"})
             elif choix_assureur == "Format Suravenir":
@@ -97,7 +123,7 @@ else:
             
             if 'Frais_Gestion' in df.columns:
                 total_frais = df['Frais_Gestion'].sum()
-                df_com_propre = df # On sauvegarde pour l'onglet d'analyse
+                df_com_propre = df
                 st.metric("Total Commissions", formater_euro(total_frais))
                 st.dataframe(df, hide_index=True)
 
@@ -112,37 +138,44 @@ else:
                 st.dataframe(df_h, hide_index=True)
 
     with onglet_global:
-        val_total = (total_frais * m_com) + (total_hono * m_hono)
+        val_com = total_frais * m_com
+        val_hono = total_hono * m_hono
+        val_total = val_com + val_hono
+        ca_total = total_frais + total_hono
+        
         c1, c2 = st.columns(2)
-        c1.metric("CA Global", formater_euro(total_frais + total_hono))
+        c1.metric("CA Global", formater_euro(ca_total))
         c2.metric("Valorisation Cabinet", formater_euro(val_total))
+        
         if val_total > 0:
             st.success(f"💎 VALORISATION TOTALE : {formater_euro(val_total)}")
+            st.divider()
+            
+            # --- LE FAMEUX BOUTON D'EXPORT PDF ---
+            st.subheader("📄 Exporter le Bilan")
+            chemin_pdf = generer_pdf(info['cabinet'], ca_total, val_com, val_hono, val_total)
+            
+            with open(chemin_pdf, "rb") as pdf_file:
+                st.download_button(
+                    label="📥 Télécharger le Rapport Officiel (PDF)",
+                    data=pdf_file,
+                    file_name=f"Rapport_ValoriCGP_{info['cabinet']}.pdf",
+                    mime="application/pdf",
+                    type="primary"
+                )
 
-    # --- NOUVEAUTÉ : L'ONGLET D'ANALYSE STRATÉGIQUE ---
     with onglet_analyse:
         st.header("🧠 Analyse de la Rentabilité (Loi de Pareto)")
-        
         if df_com_propre is not None and 'Type_Contrat' in df_com_propre.columns:
-            st.write("Quels sont les produits qui génèrent le plus de récurrents pour le cabinet ?")
-            
-            # 1. On groupe par type de contrat et on additionne les frais
             df_pareto = df_com_propre.groupby('Type_Contrat')['Frais_Gestion'].sum().reset_index()
-            # 2. On trie du plus gros au plus petit
             df_pareto = df_pareto.sort_values(by='Frais_Gestion', ascending=False)
-            # 3. On calcule le pourcentage que ça représente sur le total
             df_pareto['% du CA'] = (df_pareto['Frais_Gestion'] / total_frais) * 100
             
-            # Formatage pour que ce soit beau à lire
             df_pareto_affichage = df_pareto.copy()
             df_pareto_affichage['Frais_Gestion'] = df_pareto_affichage['Frais_Gestion'].apply(formater_euro)
             df_pareto_affichage['% du CA'] = df_pareto_affichage['% du CA'].apply(formater_pourcentage)
             
-            # On affiche un beau graphique à barres
             st.bar_chart(df_pareto.set_index('Type_Contrat')['Frais_Gestion'])
-            
-            # Et le tableau détaillé en dessous
             st.dataframe(df_pareto_affichage, use_container_width=True, hide_index=True)
-            
         else:
             st.info("👈 Veuillez charger un fichier de commissions pour afficher l'analyse stratégique.")
