@@ -10,19 +10,13 @@ UTILISATEURS = {
 }
 
 # ==========================================
-# 🛠️ STATION DE NETTOYAGE (LE BLINDAGE)
+# 🛠️ STATION DE NETTOYAGE & FORMATAGE
 # ==========================================
 def nettoyer_donnees(df):
-    # 1. Supprime les lignes totalement vides
     df = df.dropna(how='all')
-    
-    # 2. Nettoie les noms de colonnes (enlève les espaces avant/après)
     df.columns = df.columns.astype(str).str.strip()
-    
-    # 3. Nettoyage des colonnes financières (transforme le texte en vrais nombres)
     for col in df.columns:
         if 'Montant' in col or 'Frais' in col or 'Encours' in col or 'Valorisation' in col:
-            # On enlève les symboles €, les espaces insécables et on remplace la virgule par un point
             df[col] = df[col].astype(str).str.replace('€', '').str.replace(' ', '').str.replace('\xa0', '').str.replace(',', '.')
             df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
     return df
@@ -30,13 +24,16 @@ def nettoyer_donnees(df):
 def formater_euro(montant):
     return f"{montant:,.0f} €".replace(",", " ")
 
+def formater_pourcentage(valeur):
+    return f"{valeur:.1f} %"
+
 # ==========================================
-# 🧠 MÉMOIRE DE SESSION ET CONFIG
+# 🧠 MÉMOIRE DE SESSION
 # ==========================================
 if 'user_info' not in st.session_state:
     st.session_state['user_info'] = None
 
-st.set_page_config(page_title="ValoriCGP Pro - Sécurisé", layout="wide")
+st.set_page_config(page_title="ValoriCGP Pro - Analytics", layout="wide")
 
 # ==========================================
 # 🔒 PORTAIL DE CONNEXION
@@ -67,27 +64,28 @@ else:
         st.rerun()
 
     st.sidebar.divider()
-    st.sidebar.subheader("1️⃣ Import Assureur")
     choix_assureur = st.sidebar.selectbox("Partenaire :", ["Standard", "Format Generali", "Format Suravenir"])
-    fichier_com = st.sidebar.file_uploader("📂 Fichier Commissions", type=["xlsx"])
-
-    st.sidebar.subheader("2️⃣ Import Honoraires")
-    fichier_hono = st.sidebar.file_uploader("📂 Fichier Honoraires", type=["xlsx"])
+    fichier_com = st.sidebar.file_uploader("📂 Commissions", type=["xlsx"])
+    fichier_hono = st.sidebar.file_uploader("📂 Honoraires", type=["xlsx"])
 
     st.sidebar.divider()
     m_com = st.sidebar.slider("Multiple Commissions", 1.0, 5.0, 3.0, 0.1)
     m_hono = st.sidebar.slider("Multiple Honoraires", 1.0, 3.0, 1.5, 0.1)
 
     st.title(f"Tableau de bord : {info['cabinet']}")
-    onglet_global, onglet_com, onglet_hono = st.tabs(["🌍 Vision Consolidée", "📈 Commissions", "💼 Honoraires"])
+    
+    # --- NOUVEAUTÉ : ON AJOUTE UN ONGLET D'ANALYSE ---
+    onglet_global, onglet_com, onglet_hono, onglet_analyse = st.tabs([
+        "🌍 Consolidé", "📈 Commissions", "💼 Honoraires", "🧠 Analyse Stratégique"
+    ])
     
     total_frais = 0
     total_hono = 0
+    df_com_propre = None # Pour garder les données pour l'analyse
 
     with onglet_com:
         if fichier_com:
             df = pd.read_excel(fichier_com)
-            # --- APPEL DE LA STATION DE NETTOYAGE ---
             df = nettoyer_donnees(df)
             
             if choix_assureur == "Format Generali":
@@ -99,13 +97,14 @@ else:
             
             if 'Frais_Gestion' in df.columns:
                 total_frais = df['Frais_Gestion'].sum()
-                st.metric("Total Commissions (Nettoyées)", formater_euro(total_frais))
+                df_com_propre = df # On sauvegarde pour l'onglet d'analyse
+                st.metric("Total Commissions", formater_euro(total_frais))
                 st.dataframe(df, hide_index=True)
 
     with onglet_hono:
         if fichier_hono:
             df_h = pd.read_excel(fichier_hono)
-            df_h = nettoyer_donnees(df_h) # Nettoyage aussi ici !
+            df_h = nettoyer_donnees(df_h)
             df_h = df_h.rename(columns={"Montant": "Montant_HT", "Mission": "Type_Mission"})
             if 'Montant_HT' in df_h.columns:
                 total_hono = df_h['Montant_HT'].sum()
@@ -114,11 +113,36 @@ else:
 
     with onglet_global:
         val_total = (total_frais * m_com) + (total_hono * m_hono)
-        st.header("Analyse de Valorisation")
-        c1, c2, c3 = st.columns(3)
+        c1, c2 = st.columns(2)
         c1.metric("CA Global", formater_euro(total_frais + total_hono))
-        c2.metric("Valo. Commissions", formater_euro(total_frais * m_com))
-        c3.metric("Valo. Honoraires", formater_euro(total_hono * m_hono))
+        c2.metric("Valorisation Cabinet", formater_euro(val_total))
+        if val_total > 0:
+            st.success(f"💎 VALORISATION TOTALE : {formater_euro(val_total)}")
+
+    # --- NOUVEAUTÉ : L'ONGLET D'ANALYSE STRATÉGIQUE ---
+    with onglet_analyse:
+        st.header("🧠 Analyse de la Rentabilité (Loi de Pareto)")
         
-        st.divider()
-        st.success(f"💎 VALORISATION TOTALE DU CABINET : {formater_euro(val_total)}")
+        if df_com_propre is not None and 'Type_Contrat' in df_com_propre.columns:
+            st.write("Quels sont les produits qui génèrent le plus de récurrents pour le cabinet ?")
+            
+            # 1. On groupe par type de contrat et on additionne les frais
+            df_pareto = df_com_propre.groupby('Type_Contrat')['Frais_Gestion'].sum().reset_index()
+            # 2. On trie du plus gros au plus petit
+            df_pareto = df_pareto.sort_values(by='Frais_Gestion', ascending=False)
+            # 3. On calcule le pourcentage que ça représente sur le total
+            df_pareto['% du CA'] = (df_pareto['Frais_Gestion'] / total_frais) * 100
+            
+            # Formatage pour que ce soit beau à lire
+            df_pareto_affichage = df_pareto.copy()
+            df_pareto_affichage['Frais_Gestion'] = df_pareto_affichage['Frais_Gestion'].apply(formater_euro)
+            df_pareto_affichage['% du CA'] = df_pareto_affichage['% du CA'].apply(formater_pourcentage)
+            
+            # On affiche un beau graphique à barres
+            st.bar_chart(df_pareto.set_index('Type_Contrat')['Frais_Gestion'])
+            
+            # Et le tableau détaillé en dessous
+            st.dataframe(df_pareto_affichage, use_container_width=True, hide_index=True)
+            
+        else:
+            st.info("👈 Veuillez charger un fichier de commissions pour afficher l'analyse stratégique.")
